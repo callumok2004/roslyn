@@ -37,8 +37,10 @@ internal abstract partial class AbstractFindUsagesService
             var options = await classificationOptions.GetOptionsAsync(document.Project.Services, cancellationToken).ConfigureAwait(false);
 
             var documentSpan = new DocumentSpan(document, span);
-            var classifiedSpans = await ClassifiedSpansAndHighlightSpanFactory.ClassifyAsync(
-                documentSpan, classifiedSpans: null, options, cancellationToken).ConfigureAwait(false);
+            ClassifiedSpansAndHighlightSpan? classifiedSpans = classificationOptions is UnclassifiedOptionsProvider
+                ? null
+                : await ClassifiedSpansAndHighlightSpanFactory.ClassifyAsync(
+                    documentSpan, classifiedSpans: null, options, cancellationToken).ConfigureAwait(false);
 
             await _context.OnReferencesFoundAsync(
                 AsyncEnumerableFactory.SingletonAsync(new SourceReferenceItem(_definition, documentSpan, classifiedSpans, SymbolUsageInfo.None)), cancellationToken).ConfigureAwait(false);

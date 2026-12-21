@@ -87,7 +87,10 @@ internal sealed class FindAllReferencesHandler : ILspServiceDocumentRequestHandl
             progress, workspace, document, position, metadataAsSourceFileService, asyncListener, globalOptions, supportsVSExtensions, includeDeclaration, cancellationToken);
 
         // Finds the references for the symbol at the specific position in the document, reporting them via streaming to the LSP client.
-        var classificationOptions = globalOptions.GetClassificationOptionsProvider();
+        // PERF: Classified text is only sent to clients that support VS extensions, so nobody else pays for producing it.
+        var classificationOptions = supportsVSExtensions
+            ? globalOptions.GetClassificationOptionsProvider()
+            : UnclassifiedOptionsProvider.Instance;
         await findUsagesService.FindReferencesAsync(findUsagesContext, document, position, classificationOptions, cancellationToken).ConfigureAwait(false);
         await findUsagesContext.OnCompletedAsync(cancellationToken).ConfigureAwait(false);
         return findUsagesContext.HasReportedReferences;

@@ -258,6 +258,9 @@ internal static class DefinitionItemFactory
     private static ValueTask<ImmutableArray<ClassifiedSpansAndHighlightSpan?>> ClassifyDocumentSpansAsync(OptionsProvider<ClassificationOptions> optionsProvider, ImmutableArray<DocumentSpan> unclassifiedSpans, CancellationToken cancellationToken)
         => unclassifiedSpans.SelectAsArrayAsync(static async (documentSpan, optionsProvider, cancellationToken) =>
         {
+            if (optionsProvider is UnclassifiedOptionsProvider)
+                return null;
+
             var options = await optionsProvider.GetOptionsAsync(documentSpan.Document.Project.Services, cancellationToken).ConfigureAwait(false);
             return (ClassifiedSpansAndHighlightSpan?)await ClassifiedSpansAndHighlightSpanFactory.ClassifyAsync(documentSpan, classifiedSpans: null, options, cancellationToken).ConfigureAwait(false);
         }, optionsProvider, cancellationToken);
@@ -321,8 +324,10 @@ internal static class DefinitionItemFactory
         options = options with { ClassifyObsoleteSymbols = false };
 
         var documentSpan = new DocumentSpan(document, sourceSpan);
-        var classifiedSpans = await ClassifiedSpansAndHighlightSpanFactory.ClassifyAsync(
-            documentSpan, classifiedSpans: null, options, cancellationToken).ConfigureAwait(false);
+        ClassifiedSpansAndHighlightSpan? classifiedSpans = optionsProvider is UnclassifiedOptionsProvider
+            ? null
+            : await ClassifiedSpansAndHighlightSpanFactory.ClassifyAsync(
+                documentSpan, classifiedSpans: null, options, cancellationToken).ConfigureAwait(false);
 
         return new SourceReferenceItem(
             definitionItem, documentSpan, classifiedSpans, referenceLocation.SymbolUsageInfo, referenceLocation.AdditionalProperties);
