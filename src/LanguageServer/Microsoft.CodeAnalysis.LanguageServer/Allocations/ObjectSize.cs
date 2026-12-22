@@ -49,6 +49,8 @@ internal static class ObjectSize
         return Header + Align(fields, Pointer);
     }
 
+    public static int? Struct(ITypeSymbol type) => ValueSize(type) is var (size, _) ? size : null;
+
     public static bool FitsInPointer(ITypeSymbol type) => ValueSize(type) is ( <= Pointer, _);
 
     private static (int Size, int Alignment)? ValueSize(ITypeSymbol type)

@@ -68,6 +68,7 @@ internal sealed class AllocationsHandler() : ILspServiceDocumentRequestHandler<A
             return [];
 
         var found = AllocationFinder.Find(model, cancellationToken);
+        var copies = document.Project.Language == LanguageNames.CSharp ? CopyFinder.Find(model, cancellationToken) : [];
 
         if (document.Project.Language == LanguageNames.CSharp && found.Length > 0)
         {
@@ -81,6 +82,14 @@ internal sealed class AllocationsHandler() : ILspServiceDocumentRequestHandler<A
                 allocation.Fixable = lines.Contains(allocation.Line);
         }
 
-        return found;
+        return [.. found, .. copies.Select(copy => new HiddenAllocation
+        {
+            Line = model.SyntaxTree.GetLineSpan(copy.Span, cancellationToken).StartLinePosition.Line,
+            Kind = "copy",
+            Detail = copy.Detail,
+            Bytes = copy.Bytes,
+            InLoop = copy.InLoop,
+            Fixable = copy.Declaration is not null,
+        })];
     }
 }

@@ -181,6 +181,57 @@ public sealed class AllocationTests
                 }
             """, "text += part");
 
+    private const string Big = "public struct Big { public double A, B, C, D, E; public int N; public double Sum() => A + B; public void Move() => A++; public double Twice { get { return A * 2; } set { A = value; } } public double Auto { get; set; } public readonly double Fine() => A; public double Deep() => Sum(); }\n";
+
+    [Theory]
+    [InlineData("readonly Big _b; double M() => _b.Sum();", "Sum() isn't readonly", true)]
+    [InlineData("readonly Big _b; void M() => _b.Move();", "Move() isn't readonly", false)]
+    [InlineData("readonly Big _b; double M() => _b.Twice;", "Twice isn't readonly", true)]
+    [InlineData("readonly Big _b; double M() => _b.Deep();", "Deep() isn't readonly", false)]
+    [InlineData("double M(in Big b) => b.Sum();", "Sum() isn't readonly", true)]
+    [InlineData("static double Take(Big b) => b.A; double M(Big[] all) => Take(all[0]);", "b is passed by value", true)]
+    [InlineData("readonly Big _b; double M() => _b.Fine() + _b.A;", null, false)]
+    [InlineData("readonly Big _b; double M() => _b.Auto;", null, false)]
+    [InlineData("Big _b; double M() => _b.Sum();", null, false)]
+    [InlineData("readonly Big _b; C() { _b.Move(); }", null, false)]
+    [InlineData("double M(Big[] all) { double s = 0; foreach (var b in all) s += b.Sum(); return s; }", null, false)]
+    [InlineData("static double Take(Big b) { b.A = 2; return b.A; } double M(Big b) => Take(b);", null, false)]
+    [InlineData("double _s; double Take(Big b) { _s = 1; return b.A; } double M(Big b) => Take(b);", null, false)]
+    [InlineData("static async System.Threading.Tasks.Task Take(Big b) { await System.Threading.Tasks.Task.Yield(); } void M(Big b) => Take(b);", null, false)]
+    [InlineData("protected virtual double Take(Big b) => b.A; double M(Big b) => Take(b);", null, false)]
+    [InlineData("void M(List<Big> all, Big b) => all.Add(b);", null, false)]
+    public async Task FindsHiddenCopies(string code, string? detail, bool fixable)
+    {
+        var document = CreateDocument(Big + code);
+        await AssertCompilesAsync(document);
+        var copies = CopyFinder.Find((await document.GetSemanticModelAsync())!, CancellationToken.None);
+
+        if (detail is null)
+        {
+            Assert.Empty(copies);
+            return;
+        }
+
+        var copy = Assert.Single(copies);
+        Assert.Equal((detail, 56, fixable), (copy.Detail, copy.Bytes, copy.Declaration is not null));
+    }
+
+    [Fact]
+    public Task MakesTheMemberReadOnly()
+        => AssertFixAsync(Big + "readonly Big _b; double M() => _b.Sum();", "double M()", "public readonly double Sum() => A + B;");
+
+    [Fact]
+    public Task MakesTheGetterReadOnly()
+        => AssertFixAsync(Big + "readonly Big _b; double M() => _b.Twice;", "double M()", "{ readonly get { return A * 2; } set");
+
+    [Fact]
+    public Task TakesTheParameterByReference()
+        => AssertFixAsync(Big + "static double Take(Big b, int n) => b.A;\ndouble M(Big[] all) => Take(all[0], 1);", "double M(", "Take(in Big b, int n)");
+
+    [Fact]
+    public Task KeepsParametersOfMethodsUsedAsDelegates()
+        => AssertNoFixAsync(Big + "static double Take(Big b) => b.A;\nstatic Func<Big, double> F = Take;\ndouble M(Big[] all) => Take(all[0]);", "double M(");
+
     [Theory]
     [InlineData("object M(int x) => x;", "boxing", 24)]
     [InlineData("object M(decimal x) => x;", "boxing", 32)]
