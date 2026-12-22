@@ -42,12 +42,13 @@ internal sealed class AllocationFinder : OperationWalker
         return [.. finder._found];
     }
 
-    private void Report(IOperation operation, string kind, string? detail = null)
+    private void Report(IOperation operation, string kind, string? detail = null, int? bytes = null)
         => _found.Add(new HiddenAllocation
         {
             Line = operation.Syntax.SyntaxTree.GetLineSpan(operation.Syntax.Span, _cancellationToken).StartLinePosition.Line,
             Kind = kind,
             Detail = detail,
+            Bytes = bytes,
             InLoop = _loops > 0,
         });
 
@@ -93,7 +94,10 @@ internal sealed class AllocationFinder : OperationWalker
         while (collection is IConversionOperation { IsImplicit: true } conversion)
             collection = conversion.Operand;
 
-        if (!operation.IsAsynchronous && collection.Type is { TypeKind: TypeKind.Interface } type)
+        // What LINQ returns is its own enumerator the first time around.
+        var isChain = collection is IInvocationOperation call && IsLinq(call.TargetMethod) && call.TargetMethod.Name != "AsEnumerable";
+
+        if (!operation.IsAsynchronous && !isChain && collection.Type is { TypeKind: TypeKind.Interface } type)
             Report(collection, "enumerator", Name(type));
 
         Visit(collection);
@@ -123,7 +127,7 @@ internal sealed class AllocationFinder : OperationWalker
         if (operation.Target is IAnonymousFunctionOperation function)
             ReportFunction(operation, function);
         else if (operation.Target is IMethodReferenceOperation { Instance: not null, Method.MethodKind: not MethodKind.LocalFunction } method)
-            Report(operation, "delegate", method.Method.Name);
+            Report(operation, "delegate", method.Method.Name, ObjectSize.Delegate);
 
         base.VisitDelegateCreation(operation);
     }
@@ -131,6 +135,7 @@ internal sealed class AllocationFinder : OperationWalker
     private void ReportFunction(IOperation creation, IAnonymousFunctionOperation function)
     {
         var captured = new List<string>();
+        var types = new List<ITypeSymbol>();
         var usesThis = false;
 
         foreach (var inner in function.Body.Descendants())
@@ -143,16 +148,21 @@ internal sealed class AllocationFinder : OperationWalker
             };
 
             if (inner is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance })
+            {
                 usesThis = true;
+            }
             else if (symbol is not null && !IsInside(symbol, function.Symbol) && !captured.Contains(symbol.Name))
+            {
                 captured.Add(symbol.Name);
+                types.Add(inner.Type!);
+            }
         }
 
         // Without captures the compiler creates the delegate once and keeps it.
         if (captured.Count > 0)
-            Report(creation, "closure", string.Join(", ", captured));
+            Report(creation, "closure", string.Join(", ", captured), ObjectSize.Delegate + ObjectSize.Closure(types, usesThis));
         else if (usesThis)
-            Report(creation, "delegate", "this");
+            Report(creation, "delegate", "this", ObjectSize.Delegate);
     }
 
     private static bool IsInside(ISymbol symbol, IMethodSymbol function)
@@ -174,7 +184,7 @@ internal sealed class AllocationFinder : OperationWalker
             operation.OperatorMethod is null &&
             !IsConcatenation(operation.Parent))
         {
-            Report(operation, "boxing", Name(from));
+            Report(operation, "boxing", Name(from), ObjectSize.Box(from));
         }
 
         base.VisitConversion(operation);
@@ -187,21 +197,70 @@ internal sealed class AllocationFinder : OperationWalker
 
         var method = operation.TargetMethod;
 
-        if (method.ContainingType is { Name: "Enumerable", ContainingNamespace: { Name: "Linq", ContainingNamespace.Name: "System" } } && method.Name != "Empty")
-            Report(operation, "LINQ", method.Name);
+        if (IsLinq(method))
+            ReportLinq(operation, method);
 
         if (operation.Instance?.Type is { IsValueType: true, TypeKind: not TypeKind.TypeParameter } instance &&
             method.ContainingType.SpecialType is SpecialType.System_Object or SpecialType.System_ValueType or SpecialType.System_Enum &&
             method.Name is not ("HasFlag" or "GetHashCode"))
         {
-            Report(operation, "boxing", Name(instance));
+            Report(operation, "boxing", Name(instance), ObjectSize.Box(instance));
+        }
+    }
+
+    private static bool IsLinq(IMethodSymbol method)
+        => method.ContainingType is { Name: "Enumerable", ContainingNamespace: { Name: "Linq", ContainingNamespace.Name: "System" } };
+
+    private static IOperation Unconverted(IOperation operation)
+    {
+        while (operation is IConversionOperation { IsImplicit: true } conversion)
+            operation = conversion.Operand;
+
+        return operation;
+    }
+
+    private void ReportLinq(IInvocationOperation operation, IMethodSymbol method)
+    {
+        if (operation.Arguments is not [{ Value: var first }, ..] || method.Name is "Empty" or "AsEnumerable")
+            return;
+
+        var source = Unconverted(first);
+        var isArray = source.Type is IArrayTypeSymbol;
+        var isList = source.Type is INamedTypeSymbol { Name: "List", ContainingNamespace: { Name: "Generic", ContainingNamespace.Name: "Collections" } };
+        var isChain = source is IInvocationOperation inner && IsLinq(inner.TargetMethod);
+        var hasArgument = operation.Arguments.Length > 1;
+
+        switch (method.Name)
+        {
+            // These read lists and arrays directly, and a chain enumerates itself.
+            case "Count" or "Any" or "All" or "First" or "FirstOrDefault" or "Last" or "LastOrDefault" or "Single" or "SingleOrDefault" or
+                 "ElementAt" or "ElementAtOrDefault" or "Contains" or "Aggregate" or "SequenceEqual":
+            case "Sum" or "Min" or "Max" or "Average" when !hasArgument:
+                if (!isArray && !isList && !isChain)
+                    Report(operation, "enumerator", source.Type is null ? null : Name(source.Type));
+
+                return;
+
+            case "Sum" or "Min" or "Max" or "Average" or "MinBy" or "MaxBy":
+                if (!isChain)
+                    Report(operation, "enumerator", source.Type is null ? null : Name(source.Type), isList ? ObjectSize.ListEnumerator : isArray ? ObjectSize.ArrayEnumerator : null);
+
+                return;
+
+            case "Where" or "Select" when method.TypeArguments.All(ObjectSize.FitsInPointer):
+                Report(operation, "LINQ", method.Name, isList ? ObjectSize.ListIterator : isArray ? ObjectSize.ArrayIterator : null);
+                return;
+
+            default:
+                Report(operation, "LINQ", method.Name);
+                return;
         }
     }
 
     public override void VisitArgument(IArgumentOperation operation)
     {
-        if (operation is { ArgumentKind: ArgumentKind.ParamArray, Value: IArrayCreationOperation { Initializer.ElementValues.Length: > 0 } })
-            Report(operation, "params array");
+        if (operation is { ArgumentKind: ArgumentKind.ParamArray, Value: IArrayCreationOperation { Initializer.ElementValues.Length: > 0 and var length, Type: IArrayTypeSymbol array } })
+            Report(operation, "params array", bytes: ObjectSize.Array(array.ElementType, length));
 
         base.VisitArgument(operation);
     }

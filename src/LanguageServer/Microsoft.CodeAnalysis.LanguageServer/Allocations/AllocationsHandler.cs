@@ -30,6 +30,18 @@ internal sealed class HiddenAllocation
     [JsonPropertyName("detail")]
     public string? Detail { get; init; }
 
+    /// <summary>
+    /// Null when the size depends on what happens at run time.
+    /// </summary>
+    [JsonPropertyName("bytes")]
+    public int? Bytes { get; init; }
+
+    /// <summary>
+    /// Whether the line has a code action that removes the allocation.
+    /// </summary>
+    [JsonPropertyName("fixable")]
+    public bool Fixable { get; set; }
+
     [JsonPropertyName("inLoop")]
     public bool InLoop { get; init; }
 }
@@ -51,6 +63,24 @@ internal sealed class AllocationsHandler() : ILspServiceDocumentRequestHandler<A
     {
         var document = await context.GetRequiredDocumentAsync(cancellationToken).ConfigureAwait(false);
         var model = await document.GetSemanticModelAsync(cancellationToken).ConfigureAwait(false);
-        return model is null ? [] : AllocationFinder.Find(model, cancellationToken);
+
+        if (model is null)
+            return [];
+
+        var found = AllocationFinder.Find(model, cancellationToken);
+
+        if (document.Project.Language == LanguageNames.CSharp && found.Length > 0)
+        {
+            var root = await model.SyntaxTree.GetRootAsync(cancellationToken).ConfigureAwait(false);
+            var lines = new HashSet<int>();
+
+            foreach (var fix in AllocationFixes.Find(root, root.FullSpan, model, cancellationToken))
+                lines.Add(model.SyntaxTree.GetLineSpan(fix.Span, cancellationToken).StartLinePosition.Line);
+
+            foreach (var allocation in found)
+                allocation.Fixable = lines.Contains(allocation.Line);
+        }
+
+        return found;
     }
 }
