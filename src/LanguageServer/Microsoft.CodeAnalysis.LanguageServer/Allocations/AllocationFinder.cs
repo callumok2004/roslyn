@@ -264,31 +264,4 @@ internal sealed class AllocationFinder : OperationWalker
 
         base.VisitArgument(operation);
     }
-
-    public override void VisitBinaryOperator(IBinaryOperation operation)
-    {
-        if (IsConcatenation(operation) && !operation.ConstantValue.HasValue && !IsConcatenation(operation.Parent))
-            Report(operation, "string");
-
-        base.VisitBinaryOperator(operation);
-    }
-
-    public override void VisitCompoundAssignment(ICompoundAssignmentOperation operation)
-    {
-        if (IsConcatenation(operation))
-            Report(operation, "string");
-
-        base.VisitCompoundAssignment(operation);
-    }
-
-    public override void VisitInterpolatedString(IInterpolatedStringOperation operation)
-    {
-        if (IsString(operation.Type) && !operation.ConstantValue.HasValue && operation.Parts.Any(part => part is IInterpolationOperation) &&
-            !IsConcatenation(operation.Parent) && operation.Parent is not IInterpolatedStringHandlerCreationOperation)
-        {
-            Report(operation, "string");
-        }
-
-        base.VisitInterpolatedString(operation);
-    }
 }

@@ -7,9 +7,11 @@ using Microsoft.CodeAnalysis.CodeRefactorings;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.LanguageServer.Allocations;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.CodeAnalysis.Test.Utilities;
 
 namespace Microsoft.CodeAnalysis.LanguageServer.UnitTests;
 
+[UseExportProvider]
 public sealed class AllocationTests
 {
     private const string Usings = """
