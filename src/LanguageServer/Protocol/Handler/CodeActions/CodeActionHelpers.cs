@@ -413,6 +413,8 @@ internal static class CodeActionHelpers
         {
             CodeRefactoringKind.Extract => CodeActionKind.RefactorExtract,
             CodeRefactoringKind.Inline => CodeActionKind.RefactorInline,
+            // Clients group by kind, so this is what puts a high priority refactoring (see AllocationRefactoringProvider) first.
+            _ when suggestedAction.CodeActionPriority == CodeActionPriority.High => CodeActionKind.QuickFix,
             _ => CodeActionKind.Refactor,
         };
 

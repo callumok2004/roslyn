@@ -33,17 +33,26 @@ internal sealed class AllocationRefactoringProvider() : CodeRefactoringProvider
         var line = text.Lines.GetLineFromPosition(span.Start).Span;
         var titles = new HashSet<string>();
 
+        // The hint promises the fix, so it goes first unless the line has an error to fix.
+        var priority = model.GetDiagnostics(line, cancellationToken).Any(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) ? CodeActionPriority.Default : CodeActionPriority.High;
+
+        void Register(CodeAction action, TextSpan span)
+        {
+            action.CustomTags = action.CustomTags.Add(CodeAction.CanBeHighPriorityTag);
+            context.RegisterRefactoring(action, span);
+        }
+
         foreach (var fix in AllocationFixes.Find(root, line, model, cancellationToken))
         {
             if (text.Lines.GetLineFromPosition(fix.Span.Start).Span != line || !titles.Add(fix.Title))
                 continue;
 
-            context.RegisterRefactoring(CodeAction.Create(fix.Title, async cancellation =>
+            Register(CodeAction.Create(fix.Title, async cancellation =>
             {
                 var editor = await DocumentEditor.CreateAsync(document, cancellation).ConfigureAwait(false);
                 fix.Apply(editor);
                 return editor.GetChangedDocument();
-            }, fix.Title), fix.Span);
+            }, fix.Title, priority), fix.Span);
         }
 
         foreach (var copy in CopyFinder.Find(model, cancellationToken))
@@ -56,7 +65,7 @@ internal sealed class AllocationRefactoringProvider() : CodeRefactoringProvider
             if (!titles.Add(title) || declaration is IParameterSymbol parameter && await IsUsedAsDelegateAsync(parameter.ContainingSymbol, document.Project.Solution, cancellationToken).ConfigureAwait(false))
                 continue;
 
-            context.RegisterRefactoring(CodeAction.Create(title, cancellation => RemoveCopyAsync(document.Project.Solution, declaration.OriginalDefinition, cancellation), title), copy.Span);
+            Register(CodeAction.Create(title, cancellation => RemoveCopyAsync(document.Project.Solution, declaration.OriginalDefinition, cancellation), title, priority), copy.Span);
         }
     }
 

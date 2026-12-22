@@ -51,6 +51,7 @@ public sealed class AllocationTests
         if (actions.Count == 0)
             return (text.ToString(), null);
 
+        Assert.Equal(CodeActionPriority.High, Assert.Single(actions).Priority);
         var operation = Assert.Single((await Assert.Single(actions).GetOperationsAsync(CancellationToken.None)).OfType<ApplyChangesOperation>());
         var changed = operation.ChangedSolution.GetDocument(document.Id)!;
         await AssertCompilesAsync(changed);
