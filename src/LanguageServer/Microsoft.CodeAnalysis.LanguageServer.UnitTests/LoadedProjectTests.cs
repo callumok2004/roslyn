@@ -155,7 +155,7 @@ public sealed class LoadedProjectTests(ITestOutputHelper testOutputHelper) : Abs
 
         var includedFilePath = LowercaseDriveLetter(Path.Combine(directory.Path, "Included.cs"));
         sourceFileChangeContext.RaiseFileChanged(includedFilePath, FileChangeKind.Created);
-        await loadedProject.GetExistingProjectsAsync();
+        await WaitForSourceFileChangesAsync();
         Assert.Equal(includedFilePath, Assert.Single(reloadPaths));
 
         sourceFileChangeContext.RaiseFileChanged(
@@ -164,12 +164,48 @@ public sealed class LoadedProjectTests(ITestOutputHelper testOutputHelper) : Abs
         sourceFileChangeContext.RaiseFileChanged(
             LowercaseDriveLetter(Path.Combine(directory.Path, "Removed", "Removed.cs")),
             FileChangeKind.Created);
-        await loadedProject.GetExistingProjectsAsync();
+        await WaitForSourceFileChangesAsync();
         Assert.Single(reloadPaths);
 
         static string LowercaseDriveLetter(string filePath)
             => char.ToLowerInvariant(filePath[0]) + filePath[1..];
     }
+
+    [Fact]
+    public async Task SavingByReplacingTheFileDoesNotReload()
+    {
+        await using var server = await CreateLanguageServerAsync(serverConfiguration: ServerConfigurationWithoutDevKit);
+        var directory = TempRoot.CreateDirectory();
+        var projectPath = directory.CreateFile("Project.csproj").Path;
+        var fileChangeWatcher = new TestFileChangeWatcher();
+        await using var loadedProject = new LoadedProject(projectPath, fileChangeWatcher);
+
+        await ApplyProjectInfoAsync(server, loadedProject, ProjectFileInfo.CreateEmpty(LanguageNames.CSharp, projectPath) with
+        {
+            CommandLineArgs = ["/target:library"],
+            FileGlobs = [new FileGlobs(Includes: ["**/*.cs"], Excludes: [], Removes: [])],
+        });
+
+        var reloadPaths = new List<string>();
+        loadedProject.NeedsReload += (_, path) => reloadPaths.Add(path);
+        var context = Assert.Single(fileChangeWatcher.Contexts, static context => !context.WatchedDirectories.IsEmpty);
+        var filePath = Path.Combine(directory.Path, "File.cs");
+
+        context.RaiseFileChanged(filePath, FileChangeKind.Deleted);
+        context.RaiseFileChanged(filePath, FileChangeKind.Created);
+        await WaitForSourceFileChangesAsync();
+        Assert.Empty(reloadPaths);
+
+        context.RaiseFileChanged(filePath, FileChangeKind.Deleted);
+        await WaitForSourceFileChangesAsync();
+        Assert.Equal(filePath, Assert.Single(reloadPaths));
+
+        context.RaiseFileChanged(filePath, FileChangeKind.Created);
+        await WaitForSourceFileChangesAsync();
+        Assert.Equal(2, reloadPaths.Count);
+    }
+
+    private static Task WaitForSourceFileChangesAsync() => Task.Delay(TimeSpan.FromSeconds(1));
 
     private async Task ApplyProjectInfoAsync(TestLspServer server, LoadedProject loadedProject, ProjectFileInfo projectInfo)
     {

@@ -40,6 +40,9 @@ internal sealed class LanguageServerTestComposition
 
     private static TestComposition CreateBaseComposition()
     {
+        // Forge leaves Razor out of its server, but the tests cover it.
+        Environment.SetEnvironmentVariable("FORGE_ROSLYN_RAZOR", "1");
+
         var languageServerDirectory = TestPaths.GetLanguageServerDirectory();
         var languageServerDlls = LanguageServerExportProviderBuilder.TestAccessor.FindMefAssemblies(languageServerDirectory);
 

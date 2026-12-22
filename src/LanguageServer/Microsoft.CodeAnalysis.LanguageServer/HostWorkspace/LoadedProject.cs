@@ -48,6 +48,13 @@ internal sealed partial class LoadedProject : IAsyncDisposable
     /// </summary>
     private readonly IFileChangeContext _projectFileChangeContext;
 
+    private static readonly TimeSpan s_sourceFileChangeDelay = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// The first and last thing that happened to each source file that was recently added or removed.
+    /// </summary>
+    private readonly Dictionary<string, (FileChangeKind First, FileChangeKind Last)> _sourceFileChanges = new(PathUtilities.Comparer);
+
     private readonly List<Target> _targets = [];
     private (ProjectSystemProjectFactory ProjectFactory, ProjectId Id)? _primordialProjectInfo;
     private readonly TaskCompletionSource _initialLoadCompletionSource = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -118,10 +125,36 @@ internal sealed partial class LoadedProject : IAsyncDisposable
         if (e.ChangeKind == FileChangeKind.Changed)
             return;
 
+        lock (_sourceFileChanges)
+        {
+            if (_sourceFileChanges.TryGetValue(e.FilePath, out var change))
+            {
+                _sourceFileChanges[e.FilePath] = (change.First, e.ChangeKind);
+                return;
+            }
+
+            _sourceFileChanges.Add(e.FilePath, (e.ChangeKind, e.ChangeKind));
+        }
+
+        await Task.Delay(s_sourceFileChangeDelay);
+
+        lock (_sourceFileChanges)
+        {
+            _sourceFileChanges.Remove(e.FilePath, out var change);
+
+            // Editors save by writing a temporary file and moving it over the original, which looks like a delete and an add.
+            // Neither that nor a file that has come and gone changes which files are in the project.
+            if (change.First != change.Last)
+                return;
+        }
+
         bool needsReload = false;
 
         using (await _gate.DisposableWaitAsync())
         {
+            if (_disposed)
+                return;
+
             foreach (var target in _targets)
             {
                 if (target.FilePathIsIncludedInFileGlobs(e.FilePath))
