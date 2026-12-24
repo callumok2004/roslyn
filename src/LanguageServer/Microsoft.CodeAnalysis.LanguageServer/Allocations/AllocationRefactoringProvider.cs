@@ -55,7 +55,7 @@ internal sealed class AllocationRefactoringProvider() : CodeRefactoringProvider
             }, fix.Title, priority), fix.Span);
         }
 
-        foreach (var copy in CopyFinder.Find(model, cancellationToken))
+        foreach (var copy in CopyFinder.Find(model, cancellationToken, line))
         {
             if (copy.Declaration is not { } declaration || text.Lines.GetLineFromPosition(copy.Span.Start).Span != line)
                 continue;

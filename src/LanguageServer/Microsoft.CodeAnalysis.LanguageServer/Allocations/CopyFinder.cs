@@ -37,15 +37,18 @@ internal sealed class CopyFinder : OperationWalker
         _cancellationToken = cancellationToken;
     }
 
-    public static IReadOnlyList<HiddenCopy> Find(SemanticModel model, CancellationToken cancellationToken)
+    public static IReadOnlyList<HiddenCopy> Find(SemanticModel model, CancellationToken cancellationToken, TextSpan? span = null)
     {
         var finder = new CopyFinder(model.Compilation, cancellationToken);
 
-        foreach (var node in model.SyntaxTree.GetRoot(cancellationToken).DescendantNodes())
+        foreach (var node in model.SyntaxTree.GetRoot(cancellationToken).DescendantNodes(node => span is not { } within || node.FullSpan.IntersectsWith(within)))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             if (node is not (BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or ArrowExpressionClauseSyntax { Parent: BasePropertyDeclarationSyntax } or CompilationUnitSyntax))
+                continue;
+
+            if (span is { } wanted && !node.Span.IntersectsWith(wanted))
                 continue;
 
             if (node is CompilationUnitSyntax unit && !unit.Members.Any(SyntaxKind.GlobalStatement))

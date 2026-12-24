@@ -386,12 +386,18 @@ internal static class CodeActionHelpers
         var text = await document.GetValueTextAsync(cancellationToken).ConfigureAwait(false);
         var textSpan = ProtocolConversions.RangeToTextSpan(selection, text);
 
-        var codeFixes = await UnifiedSuggestedActionsSource.GetFilterAndOrderCodeFixesAsync(
-            codeFixService, document, textSpan, selection: textSpan, priority: null, cancellationToken).ConfigureAwait(false);
+        // Neither needs the other's result, so don't make one wait for the other.
+        var codeFixesTask = Task.Run(() => UnifiedSuggestedActionsSource.GetFilterAndOrderCodeFixesAsync(
+            codeFixService, document, textSpan, selection: textSpan, priority: null, cancellationToken).AsTask(), cancellationToken);
 
-        var codeRefactorings = await UnifiedSuggestedActionsSource.GetFilterAndOrderCodeRefactoringsAsync(
+        var codeRefactoringsTask = Task.Run(() => UnifiedSuggestedActionsSource.GetFilterAndOrderCodeRefactoringsAsync(
             codeRefactoringService, document, textSpan, priority: null,
-            filterOutsideSelection: false, cancellationToken).ConfigureAwait(false);
+            filterOutsideSelection: false, cancellationToken), cancellationToken);
+
+        await Task.WhenAll(codeFixesTask, codeRefactoringsTask).ConfigureAwait(false);
+
+        var codeFixes = await codeFixesTask.ConfigureAwait(false);
+        var codeRefactorings = await codeRefactoringsTask.ConfigureAwait(false);
 
         var actionSets = UnifiedSuggestedActionsSource.FilterAndOrderActionSets(
             codeFixes, codeRefactorings, textSpan, currentActionCount: 0);
