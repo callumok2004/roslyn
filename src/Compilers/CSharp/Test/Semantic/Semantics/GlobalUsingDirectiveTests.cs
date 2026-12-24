@@ -3303,7 +3303,7 @@ partial class C0 : C0000
             AssertEx.SetEqual(new[] { comp2.SyntaxTrees[1] }, comp2.UsageOfUsingsRecordedInTrees);
 
             comp2.GetSemanticModel(comp2.SyntaxTrees[0]).GetDiagnostics().Verify(expected0);
-            Assert.Null(comp2.UsageOfUsingsRecordedInTrees);
+            AssertEx.SetEqual(new[] { comp2.SyntaxTrees[0], comp2.SyntaxTrees[1] }, comp2.UsageOfUsingsRecordedInTrees);
 
             comp2.GetSemanticModel(comp2.SyntaxTrees[2]).GetDiagnostics().Verify(expected2);
             Assert.Null(comp2.UsageOfUsingsRecordedInTrees);
@@ -3311,13 +3311,63 @@ partial class C0 : C0000
             comp2 = CreateCompilation(new[] { source2, source3, source4 }, parseOptions: TestOptions.RegularPreview);
 
             comp2.GetSemanticModel(comp2.SyntaxTrees[0]).GetDiagnostics().Verify(expected0);
-            Assert.Null(comp2.UsageOfUsingsRecordedInTrees);
+            AssertEx.SetEqual(new[] { comp2.SyntaxTrees[0] }, comp2.UsageOfUsingsRecordedInTrees);
 
             comp2.GetSemanticModel(comp2.SyntaxTrees[1]).GetDiagnostics().Verify(expected1);
-            Assert.Null(comp2.UsageOfUsingsRecordedInTrees);
+            AssertEx.SetEqual(new[] { comp2.SyntaxTrees[0], comp2.SyntaxTrees[1] }, comp2.UsageOfUsingsRecordedInTrees);
 
             comp2.GetSemanticModel(comp2.SyntaxTrees[2]).GetDiagnostics().Verify(expected2);
             Assert.Null(comp2.UsageOfUsingsRecordedInTrees);
+        }
+
+        [Theory]
+        [InlineData("global using static N.Helper;", "class C { int M() => Value; }", true)]
+        [InlineData("global using static N.Helper;", "class C { Nested M() => null; }", true)]
+        [InlineData("global using static N.Helper;", "class C { }", false)]
+        [InlineData("global using static N.Extensions;", "class C { void M() => 1.Extend(); }", true)]
+        [InlineData("global using static N.Extensions;", "class C { }", false)]
+        [InlineData("global using static N.Deconstructor;", "class C { void M() { var (a, b) = 1; } }", true)]
+        [InlineData("global using static N.Queryable;", "class C { object M() => from x in 1 select x; }", true)]
+        [InlineData("global using N;", "class C { void M() => 1.Extend(); }", true)]
+        [InlineData("global using N.Attributes;", "[Marker] class C { }", true)]
+        [InlineData("global using N.Attributes;", "class C { }", false)]
+        [InlineData("global using N.Attributes;", "/// <see cref=\"MarkerAttribute\"/>\nclass C { }", true)]
+        [InlineData("global using Alias = N.Helper;", "class C { Alias.Nested M() => null; }", true)]
+        [InlineData("global using Alias = N.Helper;", "class C { }", false)]
+        public void UnusedGlobalUsing_UsedInOtherTree(string globalUsing, string user, bool used)
+        {
+            var library = @"
+namespace N
+{
+    public static class Helper { public static int Value; public class Nested { } }
+    public static class Extensions { public static void Extend(this int i) { } }
+    public static class Deconstructor { public static void Deconstruct(this int i, out int a, out int b) { a = b = i; } }
+    public static class Queryable { public static object Select(this int i, System.Func<int, int> f) => null; }
+}
+
+namespace N.Attributes
+{
+    public class MarkerAttribute : System.Attribute { }
+}
+";
+            var parseOptions = TestOptions.RegularPreview.WithDocumentationMode(DocumentationMode.Diagnose);
+            var references = new[] { CreateCompilation(library, parseOptions: parseOptions).EmitToImageReference() };
+            var expected = used ? [] : new[] { Diagnostic(ErrorCode.HDN_UnusedUsingDirective, globalUsing).WithLocation(1, 1) };
+
+            // The exact answer, from compiling every tree.
+            CreateCompilation(new[] { globalUsing, user }, references, parseOptions: parseOptions).VerifyDiagnostics(expected);
+
+            var comp = CreateCompilation(new[] { globalUsing, user }, references, parseOptions: parseOptions);
+            comp.GetSemanticModel(comp.SyntaxTrees[0]).GetDiagnostics().Verify(expected);
+        }
+
+        [Fact]
+        public void UnusedGlobalUsing_DoesNotBindOtherTrees()
+        {
+            var comp = CreateCompilation(new[] { "global using System.IO;", "class C { }", "class D { }" }, parseOptions: TestOptions.RegularPreview);
+            comp.GetSemanticModel(comp.SyntaxTrees[0]).GetDiagnostics().Verify(
+                Diagnostic(ErrorCode.HDN_UnusedUsingDirective, "global using System.IO;").WithLocation(1, 1));
+            AssertEx.SetEqual(new[] { comp.SyntaxTrees[0] }, comp.UsageOfUsingsRecordedInTrees);
         }
 
         [Fact]

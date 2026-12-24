@@ -2758,7 +2758,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             bag.Free();
         }
 
-        private void ReportUnusedImports(SyntaxTree? filterTree, BindingDiagnosticBag diagnostics, CancellationToken cancellationToken)
+        private void ReportUnusedImports(SyntaxTree? filterTree, BindingDiagnosticBag diagnostics, CancellationToken cancellationToken, HashSet<int>? possiblyUsed = null)
         {
             if (_lazyImportInfos != null && (filterTree is null || ReportUnusedImportsInTree(filterTree)))
             {
@@ -2780,6 +2780,9 @@ namespace Microsoft.CodeAnalysis.CSharp
                         TextSpan infoSpan = info.Span;
                         if (!this.IsImportDirectiveUsed(infoTree, infoSpan.Start))
                         {
+                            if (possiblyUsed?.Contains(infoSpan.Start) == true)
+                                continue;
+
                             ErrorCode code = info.Kind == SyntaxKind.ExternAliasDirective
                                 ? ErrorCode.HDN_UnusedExternAlias
                                 : ErrorCode.HDN_UnusedUsingDirective;
@@ -3251,7 +3254,7 @@ namespace Microsoft.CodeAnalysis.CSharp
             // Report unused directives only if computing diagnostics for the entire tree.
             // Otherwise we cannot determine if a particular directive is used outside of the given sub-span within the tree.
             bool reportUnusedUsings = (!span.HasValue || span.Value == tree.GetRoot(cancellationToken).FullSpan) && ReportUnusedImportsInTree(tree);
-            bool recordUsageOfUsingsInAllTrees = false;
+            bool checkGlobalUsings = false;
 
             if (reportUnusedUsings && UsageOfUsingsRecordedInTrees is not null)
             {
@@ -3261,8 +3264,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                     {
                         if (singleDeclaration.HasGlobalUsings)
                         {
-                            // Global Using directives can be used in any tree. Make sure we collect usage information from all of them.
-                            recordUsageOfUsingsInAllTrees = true;
+                            checkGlobalUsings = true;
                         }
 
                         break;
@@ -3270,57 +3272,19 @@ namespace Microsoft.CodeAnalysis.CSharp
                 }
             }
 
-            if (recordUsageOfUsingsInAllTrees && UsageOfUsingsRecordedInTrees?.IsEmpty == true)
-            {
-                Debug.Assert(reportUnusedUsings);
-
-                // Simply compile the world. Only the target tree's compilation events are consumed, so only cache bound
-                // trees for analyzers in that tree; the rest are compiled just to record usage of usings.
-                compileMethodBodiesAndDocComments(filterTree: null, filterSpan: null, bindingDiagnostics, cancellationToken, cacheBoundTreeFilter: t => t == tree);
-                _usageOfUsingsRecordedInTrees = null;
-            }
-            else
-            {
-                // Always compile the target tree
-                compileMethodBodiesAndDocComments(filterTree: tree, filterSpan: span, bindingDiagnostics, cancellationToken);
-
-                if (reportUnusedUsings)
-                {
-                    registeredUsageOfUsingsInTree(tree);
-                }
-
-                // Compile other trees if we need to, but discard diagnostics from them.
-                if (recordUsageOfUsingsInAllTrees)
-                {
-                    Debug.Assert(reportUnusedUsings);
-
-                    var discarded = BindingDiagnosticBag.GetInstance(withDiagnostics: true, withDependencies: false);
-                    Debug.Assert(discarded.DiagnosticBag is object);
-
-                    foreach (var otherTree in SyntaxTrees)
-                    {
-                        var trackingSet = UsageOfUsingsRecordedInTrees;
-
-                        if (trackingSet is null)
-                        {
-                            break;
-                        }
-
-                        if (!trackingSet.Contains(otherTree))
-                        {
-                            compileMethodBodiesAndDocComments(filterTree: otherTree, filterSpan: null, discarded, cancellationToken, cacheBoundTreeFilter: static _ => false);
-                            registeredUsageOfUsingsInTree(otherTree);
-                            discarded.DiagnosticBag.Clear();
-                        }
-                    }
-
-                    discarded.Free();
-                }
-            }
+            compileMethodBodiesAndDocComments(filterTree: tree, filterSpan: span, bindingDiagnostics, cancellationToken);
 
             if (reportUnusedUsings)
             {
-                ReportUnusedImports(tree, bindingDiagnostics, cancellationToken);
+                registeredUsageOfUsingsInTree(tree);
+
+                // Other trees can use the global usings in this one. Binding them all to find out would compile the whole
+                // project for every edit, so only report the directives that no other tree can be using.
+                var possiblyUsed = checkGlobalUsings && UsageOfUsingsRecordedInTrees is not null
+                    ? GetGlobalUsingsPossiblyUsedInOtherTrees(tree, cancellationToken)
+                    : null;
+
+                ReportUnusedImports(tree, bindingDiagnostics, cancellationToken, possiblyUsed);
             }
 
             var diagnostics = bindingDiagnostics.ToReadOnlyAndFree().Diagnostics;
@@ -3364,7 +3328,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                 }
             }
 
-            void compileMethodBodiesAndDocComments(SyntaxTree? filterTree, TextSpan? filterSpan, BindingDiagnosticBag bindingDiagnostics, CancellationToken cancellationToken, Predicate<SyntaxTree>? cacheBoundTreeFilter = null)
+            void compileMethodBodiesAndDocComments(SyntaxTree? filterTree, TextSpan? filterSpan, BindingDiagnosticBag bindingDiagnostics, CancellationToken cancellationToken)
             {
                 MethodCompiler.CompileMethodBodies(
                                 compilation: this,
@@ -3374,8 +3338,7 @@ namespace Microsoft.CodeAnalysis.CSharp
                                 emitMethodBodies: false,
                                 diagnostics: bindingDiagnostics,
                                 filterOpt: filterTree is object ? (Predicate<Symbol>?)(s => IsDefinedOrImplementedInSourceTree(s, filterTree, filterSpan)) : (Predicate<Symbol>?)null,
-                                cancellationToken: cancellationToken,
-                                cacheBoundTreeFilterOpt: cacheBoundTreeFilter);
+                                cancellationToken: cancellationToken);
 
                 DocumentationCommentCompiler.WriteDocumentationCommentXml(this, null, null, bindingDiagnostics, cancellationToken, filterTree, filterSpan);
             }
