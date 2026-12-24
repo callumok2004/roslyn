@@ -1956,6 +1956,11 @@ namespace Microsoft.CodeAnalysis.Diagnostics
 
         private void ProcessCompilationStarted(CompilationStartedEvent startedEvent, AnalysisScope analysisScope, CancellationToken cancellationToken)
         {
+            // Compilation actions look at the whole project and only report non-local diagnostics, which single file analysis
+            // drops. Running them would make every edit pay for the size of the project.
+            if (analysisScope.IsSingleFileAnalysis)
+                return;
+
             ExecuteCompilationActions(_lazyCompilationActions, startedEvent, analysisScope, cancellationToken);
         }
 
