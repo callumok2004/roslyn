@@ -19,7 +19,7 @@ internal sealed partial class CSharpRemoveUnnecessaryNullableWarningSuppressions
         new LocalizableResourceString(nameof(AnalyzersResources.Suppression_is_unnecessary), AnalyzersResources.ResourceManager, typeof(CompilerExtensionsResources)))
 {
     public override DiagnosticAnalyzerCategory GetAnalyzerCategory()
-        => DiagnosticAnalyzerCategory.SemanticDocumentAnalysis;
+        => DiagnosticAnalyzerCategory.SemanticSpanAnalysis;
 
     protected override void InitializeWorker(AnalysisContext context)
         => context.RegisterSemanticModelAction(AnalyzeSemanticModel);
@@ -30,10 +30,13 @@ internal sealed partial class CSharpRemoveUnnecessaryNullableWarningSuppressions
             return;
 
         using var _ = ArrayBuilder<PostfixUnaryExpressionSyntax>.GetInstance(out var unnecessaryNodes);
-        UnnecessaryNullableWarningSuppressionsUtilities.AddUnnecessaryNodes(context.SemanticModel, unnecessaryNodes, context.CancellationToken);
+        UnnecessaryNullableWarningSuppressionsUtilities.AddUnnecessaryNodes(context.SemanticModel, unnecessaryNodes, context.CancellationToken, context.FilterSpan);
 
         foreach (var unaryNode in unnecessaryNodes)
         {
+            if (context.FilterSpan is { } filterSpan && !unaryNode.Span.IntersectsWith(filterSpan))
+                continue;
+
             context.ReportDiagnostic(Diagnostic.Create(
                 Descriptor,
                 unaryNode.OperatorToken.GetLocation(),

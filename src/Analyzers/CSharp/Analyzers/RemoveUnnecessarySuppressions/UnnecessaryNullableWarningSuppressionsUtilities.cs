@@ -45,7 +45,8 @@ internal static class UnnecessaryNullableWarningSuppressionsUtilities
     public static void AddUnnecessaryNodes(
         SemanticModel semanticModel,
         ArrayBuilder<PostfixUnaryExpressionSyntax> result,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TextSpan? filterSpan = null)
     {
         using var _1 = ArrayBuilder<PostfixUnaryExpressionSyntax>.GetInstance(out var nodesToCheck);
 
@@ -55,6 +56,7 @@ internal static class UnnecessaryNullableWarningSuppressionsUtilities
         foreach (var existingNode in originalRoot.DescendantNodes())
         {
             if (existingNode is PostfixUnaryExpressionSyntax postfixUnary &&
+                IsInCheckedRegion(postfixUnary, filterSpan) &&
                 ShouldAnalyzeNode(semanticModel, postfixUnary, cancellationToken))
             {
                 nodesToCheck.Add(postfixUnary);
@@ -70,6 +72,11 @@ internal static class UnnecessaryNullableWarningSuppressionsUtilities
 
         ForkSemanticModelAndCheckNodes(semanticModel, nodesToCheck, nodeToAnnotation, result, cancellationToken);
     }
+
+    // Suppressions are judged together with every other one in the same member, so the whole member has to be checked if
+    // any part of it is asked for.
+    private static bool IsInCheckedRegion(PostfixUnaryExpressionSyntax node, TextSpan? filterSpan)
+        => filterSpan is not { } span || GetNodeToCheck(node) is GlobalStatementSyntax || GetNodeToCheck(node)?.Span.IntersectsWith(span) == true;
 
     private static void ForkSemanticModelAndCheckNodes(
         SemanticModel semanticModel,
